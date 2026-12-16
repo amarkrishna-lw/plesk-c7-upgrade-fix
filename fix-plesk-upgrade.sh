@@ -163,8 +163,11 @@ for p in sys.argv[1:]:
         if e: print(s)
 PYEOF
 )
+# A repo with skip_if_unavailable=1 makes yum exit 0 even when it is dead, so check the output too.
+DEADPAT='Errno|HTTP Error|[Ff]ailure:|Cannot find a valid baseurl|Cannot retrieve|Could not retrieve|Failed to download|Curl error|Status code: 4|Status code: 5'
 for r in $IDS; do
-  if timeout 180 $PM -q --disablerepo='*' --enablerepo="$r" makecache $FAST >/dev/null 2>&1; then echo "   ok   $r"
+  T_OUT=$(timeout 180 $PM -q --disablerepo='*' --enablerepo="$r" makecache $FAST 2>&1); T_RC=$?
+  if [ $T_RC -eq 0 ] && ! printf '%s' "$T_OUT" | grep -qE "$DEADPAT"; then echo "   ok   $r"
   else
     echo "   DEAD $r"
     case $r in epel) echo "!! epel is unreachable and Plesk needs it - check network/DNS from this server"; exit 1 ;; esac
