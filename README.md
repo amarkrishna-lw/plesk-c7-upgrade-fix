@@ -3,6 +3,9 @@
 Gets yum working on a CentOS 7 Plesk server, then upgrades Plesk to the latest release,
 working around the errors that usually stop that upgrade.
 
+**CentOS 7 / CloudLinux 7 / RHEL 7 only.** On anything else (CentOS 8, AlmaLinux, Rocky,
+Ubuntu, Debian) it stops before changing anything: its repo fixes are specific to release 7.
+
 ## Run it (on the server, as root)
 
     curl -fsSL https://raw.githubusercontent.com/amarkrishna-lw/plesk-c7-upgrade-fix/main/fix-plesk-c7-upgrade.sh -o /root/fix-plesk-c7-upgrade.sh && bash /root/fix-plesk-c7-upgrade.sh

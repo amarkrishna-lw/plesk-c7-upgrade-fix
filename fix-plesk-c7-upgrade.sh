@@ -23,6 +23,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Only for CentOS 7 / CloudLinux 7 / RHEL 7: the vault and EPEL paths below are 7-only,
+# and on CentOS 8 they would point repos at the wrong release and break yum.
+OSFILE=${OS_RELEASE:-/etc/os-release}
+OSNAME=$( . "$OSFILE" 2>/dev/null; echo "${PRETTY_NAME:-unknown}" )
+OSVER=$( . "$OSFILE" 2>/dev/null; echo "${VERSION_ID:-}" )
+OSID=$( . "$OSFILE" 2>/dev/null; echo "${ID:-} ${ID_LIKE:-}" )
+case "$OSVER" in 7|7.*) ;; *) OSVER=bad ;; esac
+case "$OSID" in *rhel*|*centos*|*cloudlinux*) ;; *) OSVER=bad ;; esac
+if [ "$OSVER" = bad ]; then
+  echo "!! This script is only for CentOS 7 / CloudLinux 7 / RHEL 7. This server is: $OSNAME"
+  echo "   Nothing was changed."; exit 1
+fi
+
 echo "== $(hostname): backing up $D to $BK"; cp -a "$D" "$BK"
 
 # another yum/installer running? wait up to 5 min
