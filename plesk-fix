@@ -1,0 +1,9 @@
+#!/bin/bash
+# Usage: plesk-fix <host> [more hosts...]   (host = anything ssh accepts, e.g. root@1.2.3.4)
+# Copies fix-plesk-c7-upgrade.sh to each server and runs it interactively.
+[ $# -ge 1 ] || { echo "usage: plesk-fix <host> [host...]"; exit 1; }
+S="$(dirname "$(readlink -f "$0")")/fix-plesk-c7-upgrade.sh"
+for h in "$@"; do
+  echo "################ $h ################"
+  scp -q "$S" "$h:/root/fix-plesk-c7-upgrade.sh" && ssh -t "$h" 'bash /root/fix-plesk-c7-upgrade.sh' || echo "!! $h failed"
+done
