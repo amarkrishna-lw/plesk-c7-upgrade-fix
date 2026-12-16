@@ -10,13 +10,15 @@ Fixes the repo errors that stop a Plesk upgrade on CentOS 7, then optionally run
 
 ## Use
 
+On the server, as root (one line, no clone needed):
+
+    curl -fsSL https://raw.githubusercontent.com/amarkrishna-lw/plesk-c7-upgrade-fix/main/fix-plesk-c7-upgrade.sh -o /root/fix-plesk-c7-upgrade.sh && bash /root/fix-plesk-c7-upgrade.sh
+
 From a workstation (copies the script over and runs it, one host at a time):
 
     ./plesk-fix root@server1 [root@server2 ...]
 
-Or on the server itself:
-
-    git clone <this repo> && bash plesk-c7-upgrade-fix/fix-plesk-c7-upgrade.sh
+(`git clone https://github.com/amarkrishna-lw/plesk-c7-upgrade-fix` first to get `plesk-fix`.)
 
 The script backs up `/etc/yum.repos.d` to `/root/yum.repos.d.bak-<date>`, stops if any repo still fails,
 and asks before running `plesk installer --select-release-latest --upgrade-installed-components`.
