@@ -1,12 +1,34 @@
 #!/bin/bash
-# Fix CentOS 7 EOL repos + EPEL archive, then (optionally) run the Plesk upgrade
-# with the yum priorities plugin turned off for that run only.
+# Get yum working on a CentOS 7 Plesk server, then upgrade Plesk to the latest release.
+#   bash fix-plesk-c7-upgrade.sh              fix repos, ask, upgrade
+#   bash fix-plesk-c7-upgrade.sh --yes        don't ask (take the snapshot first!)
+#   bash fix-plesk-c7-upgrade.sh --repos-only fix repos only, no upgrade
+# Everything it changes is backed up or put back on exit (Ctrl+C included).
 set -u
-D=/etc/yum.repos.d
-P=/etc/yum/pluginconf.d/priorities.conf
-BK=/root/yum.repos.d.bak-$(date +%F-%H%M)
+YES=0; ONLY=0
+for a in "$@"; do case $a in -y|--yes) YES=1 ;; --repos-only) ONLY=1 ;; esac; done
+D=${REPO_DIR:-/etc/yum.repos.d}
+P=${PRIO_CONF:-/etc/yum/pluginconf.d/priorities.conf}
+STAMP=$(date +%F-%H%M)
+BK=/root/yum.repos.d.bak-$STAMP
+OUT=/root/plesk-upgrade-$STAMP.log
+DISABLED=""; PRIO_OFF=0
+PY=$(command -v python || command -v python2 || command -v python3)
+
+cleanup() {
+  for r in $DISABLED; do
+    yum-config-manager --enable "$r" >/dev/null 2>&1 && echo "== re-enabled repo $r (it was unreachable; left as it was before)"
+  done
+  if [ $PRIO_OFF = 1 ]; then sed -i 's/^enabled\s*=\s*0/enabled=1/' "$P"; echo "== priorities plugin re-enabled"; fi
+}
+trap cleanup EXIT
 
 echo "== $(hostname): backing up $D to $BK"; cp -a "$D" "$BK"
+
+# another yum/installer running? wait up to 5 min
+for i in $(seq 60); do [ -e /var/run/yum.pid ] && kill -0 "$(cat /var/run/yum.pid 2>/dev/null)" 2>/dev/null || break
+  [ $i = 1 ] && echo "== waiting for another yum process to finish..."; sleep 5; done
+command -v yum-complete-transaction >/dev/null && yum-complete-transaction --cleanup-only -q >/dev/null 2>&1
 
 echo "== CentOS repos -> vault.centos.org, EPEL -> archives.fedoraproject.org"
 # Per [section]: comment out dead mirrorlist/metalink lines, then make sure the section has a
@@ -67,24 +89,81 @@ for path in sys.argv[1:]:
         open(path, 'w').write(new_text); print('   fixed ' + path)
 PYEOF
 
+echo "== Testing every enabled repo on its own"
+yum clean all >/dev/null 2>&1
+IDS=$("$PY" - $D/*.repo <<'PYEOF'
+import re, sys
+for p in sys.argv[1:]:
+    sec, en = None, []
+    for l in open(p):
+        m = re.match(r'\s*\[([^\]]+)\]', l)
+        if m: sec = m.group(1).strip(); en.append([sec, True]); continue
+        m = re.match(r'\s*enabled\s*=\s*(\S+)', l)
+        if sec and m: en[-1][1] = m.group(1).lower() in ('1', 'true', 'yes')
+    for s, e in en:
+        if e: print(s)
+PYEOF
+)
+BAD=""
+for r in $IDS; do
+  if timeout 180 yum -q --disablerepo='*' --enablerepo="$r" makecache fast >/dev/null 2>&1; then echo "   ok   $r"
+  else echo "   DEAD $r"; BAD="$BAD $r"; fi
+done
+for r in $BAD; do
+  case $r in
+    epel) echo "!! epel is unreachable and Plesk requires it - check network/DNS (curl -I https://archives.fedoraproject.org)"; exit 1 ;;
+  esac
+  if command -v yum-config-manager >/dev/null && yum-config-manager --disable "$r" >/dev/null 2>&1; then
+    DISABLED="$DISABLED $r"; echo "   disabled $r for this run (switched back on at the end)"
+  else
+    echo "!! $r is unreachable and could not be disabled (yum-utils missing?). Disable it by hand: set enabled=0 for [$r] in $D"; exit 1
+  fi
+done
+
 echo "== Rebuilding yum cache"
-yum clean all >/dev/null
-ERR=$(yum makecache 2>&1 | grep -iE 'error|could not|cannot find' | sort -u)
+ERR=$(yum makecache 2>&1 | grep -iE 'error|could not|cannot find|failure' | sort -u)
 if [ -n "$ERR" ]; then
-  echo "!! yum still has repo errors - fix these before upgrading:"; echo "$ERR"; exit 1
+  echo "!! yum still has repo errors - send this output to the team:"; echo "$ERR"; exit 1
 fi
 echo "   all repos OK"
 
-read -rp "Snapshot/backup taken? Run the Plesk upgrade now? [y/N] " a
-[ "$a" = y ] || { echo "Repos fixed; upgrade skipped."; exit 0; }
+[ $ONLY = 1 ] && { echo "Repos fixed (--repos-only); upgrade skipped."; exit 0; }
+if [ $YES = 0 ]; then
+  read -rp "Snapshot/backup taken? Run the Plesk upgrade now? [y/N] " a </dev/tty
+  [ "$a" = y ] || { echo "Repos fixed; upgrade skipped."; exit 0; }
+fi
 
 if grep -qE '^enabled\s*=\s*1' "$P" 2>/dev/null; then
-  sed -i 's/^enabled\s*=\s*1/enabled=0/' "$P"
-  trap 'sed -i "s/^enabled\s*=\s*0/enabled=1/" "$P"; echo "== priorities plugin re-enabled"' EXIT
+  sed -i 's/^enabled\s*=\s*1/enabled=0/' "$P"; PRIO_OFF=1
   echo "== priorities plugin disabled for this run"
 fi
 
-plesk installer --select-release-latest --upgrade-installed-components
-echo "== Result"
-plesk version | head -1; rpm -q postfix
-systemctl is-active psa sw-cp-server sw-engine postfix
+BEFORE=$(plesk version 2>/dev/null | sed -n 's/^ *Product version: *//p')
+upgrade() { plesk installer --select-release-latest --upgrade-installed-components 2>&1 | tee -a "$OUT"; return "${PIPESTATUS[0]}"; }
+echo "== Running Plesk upgrade (output also saved to $OUT)"
+upgrade; RC=$?
+
+# Known failure: old Plesk repos in a static plesk.repo keep the 17.x packages in the transaction
+if [ $RC -ne 0 ] && grep -q 'transaction check vs depsolve' "$OUT" && [ -f "$D/plesk.repo" ]; then
+  echo "== Known failure 'transaction check vs depsolve': moving $D/plesk.repo aside and retrying once"
+  mv "$D/plesk.repo" "/root/plesk.repo.moved-$STAMP"; yum clean all >/dev/null 2>&1
+  upgrade; RC=$?
+  if [ $RC -ne 0 ] && [ ! -f "$D/plesk.repo" ]; then
+    mv "/root/plesk.repo.moved-$STAMP" "$D/plesk.repo"; echo "   retry failed - plesk.repo put back"
+  elif [ $RC -eq 0 ]; then
+    echo "   retry worked - old file kept at /root/plesk.repo.moved-$STAMP"
+  fi
+fi
+
+AFTER=$(plesk version 2>/dev/null | sed -n 's/^ *Product version: *//p')
+echo "== Result on $(hostname)"
+echo "   Plesk:    $BEFORE  ->  $AFTER"
+echo "   postfix:  $(rpm -q postfix)"
+echo "   services: $(for s in psa sw-cp-server sw-engine postfix; do printf '%s=%s ' $s "$(systemctl is-active $s)"; done)"
+if [ $RC -ne 0 ]; then
+  echo "!! Upgrade FAILED (exit $RC). Plesk is unchanged unless the version above moved."
+  echo "   Send the team these lines plus $OUT:"
+  grep -E 'ERROR|Error|requires|conflicts|needed by' "$OUT" | sort -u | tail -15
+  exit $RC
+fi
+echo "== Upgrade OK"
