@@ -1,14 +1,11 @@
-# plesk-c7-upgrade-fix
+# plesk-upgrade-fix
 
-Gets yum working on a CentOS 7 Plesk server, then upgrades Plesk to the latest release,
-working around the errors that usually stop that upgrade.
-
-**CentOS 7 / CloudLinux 7 / RHEL 7 only.** On anything else (CentOS 8, AlmaLinux, Rocky,
-Ubuntu, Debian) it stops before changing anything: its repo fixes are specific to release 7.
+Gets the package manager working on a Plesk server, then upgrades Plesk to the latest release,
+working around the errors that usually stop that upgrade. Works on every OS Plesk runs on.
 
 ## Run it (on the server, as root)
 
-    curl -fsSL https://raw.githubusercontent.com/amarkrishna-lw/plesk-c7-upgrade-fix/main/fix-plesk-c7-upgrade.sh -o /root/fix-plesk-c7-upgrade.sh && bash /root/fix-plesk-c7-upgrade.sh
+    curl -fsSL https://raw.githubusercontent.com/amarkrishna-lw/plesk-c7-upgrade-fix/main/fix-plesk-upgrade.sh -o /root/fix-plesk-upgrade.sh && bash /root/fix-plesk-upgrade.sh
 
 | Flag | Does |
 |---|---|
@@ -17,28 +14,48 @@ Ubuntu, Debian) it stops before changing anything: its repo fixes are specific t
 | `--repos-only` | fix repos only, no upgrade |
 
 Download then run (as above) - don't pipe it into `bash`: the Plesk installer would read the rest of the script as input.
+The old command (`fix-plesk-c7-upgrade.sh`) still works: it now fetches and runs this script.
 
-## What it handles
+## What it does per OS
+
+| OS | Fixes |
+|---|---|
+| CentOS 7 / CloudLinux 7 / RHEL 7 | CentOS repos -> `vault.centos.org/7.9.2009`; EPEL 7 -> `archives.fedoraproject.org`; yum priorities plugin off for the upgrade run |
+| CentOS 8 / CentOS Stream 8 | CentOS repos -> `vault.centos.org/8.5.2111` (or `8-stream`) |
+| AlmaLinux / Rocky / RHEL / CloudLinux 8-9 | dead repos off for the run |
+| Debian | EOL release (e.g. 10 buster) -> `archive.debian.org`; dead sources off for the run; interrupted dpkg finished |
+| Ubuntu | EOL release -> `old-releases.ubuntu.com`; dead sources off for the run; interrupted dpkg finished |
+| anything else | refuses, changes nothing |
+
+EOL is detected live (is the release still on the main mirror?), not from a hard-coded list.
+
+## Errors it handles
 
 | Error | Cause | What the script does |
 |---|---|---|
-| `Could not resolve host: mirrorlist.centos.org` / `Cannot find a valid baseurl for repo` | CentOS 7 is EOL | points each CentOS repo at `vault.centos.org/7.9.2009`, building the URL from the mirrorlist when the file has no baseurl |
-| `Plesk installation requires 'epel'` | EPEL 7 moved to archive | points EPEL at `archives.fedoraproject.org/pub/archive/epel/7` |
-| Any other repo that no longer answers (`Unable to create yum cache for '...'`) | dead third-party mirror | tests every enabled repo on its own; dead ones are disabled for the run and switched back on at the end |
-| `requires postfix >= ...` + `packages excluded due to repository priority protections` | yum priorities plugin hides Plesk's newer packages | priorities plugin off for the upgrade run only |
-| `ERROR with transaction check vs depsolve` (17.8 packages conflict with 18.0) | stale old-version repos in `/etc/yum.repos.d/plesk.repo` *(seen on one server; fix not yet confirmed on a real server)* | moves `plesk.repo` aside and retries once; puts it back if the retry fails too |
+| `Could not resolve host: mirrorlist.centos.org` / `Cannot find a valid baseurl for repo` | CentOS 7/8 is EOL | vault URLs, built from the mirrorlist when the file has no baseurl |
+| `Plesk installation requires 'epel'` | EPEL 7 moved to archive | EPEL 7 -> archive |
+| `Unable to create yum cache for '...'` / apt `does not have a Release file` | dead mirror (OS or third-party) | tests every repo/source; dead ones are off for the run and switched back on at the end (Plesk's own repos are left to the installer) |
+| `requires postfix >= ...` + `packages excluded due to repository priority protections` | EL7 yum priorities plugin hides Plesk's newer packages | priorities plugin off for the upgrade run only |
+| `ERROR with transaction check vs depsolve` | stale old-version repos in `/etc/yum.repos.d/plesk.repo` *(seen on one server; fix not yet confirmed on a real server)* | moves `plesk.repo` aside and retries once; puts it back if the retry fails too |
 
-It also waits for another running yum, and clears half-finished yum transactions.
+It also waits for another running yum/dnf/apt, clears half-finished yum transactions, and finishes an interrupted dpkg run.
 
 ## Safety
 
-- `/etc/yum.repos.d` is backed up to `/root/yum.repos.d.bak-<date>` before anything changes.
-- Priorities plugin and disabled repos are restored on exit, including on failure or Ctrl+C.
+- Repo/source files are backed up first: `/root/yum.repos.d.bak-<date>` or `/root/apt-sources.bak-<date>`.
+- Disabled repos and the priorities plugin are restored on exit, including on failure or Ctrl+C.
 - Full installer output is saved to `/root/plesk-upgrade-<date>.log`.
-- If it fails, it says so, shows the key error lines, and exits non-zero. Plesk stays on the old version when yum stops before installing.
-- Take a snapshot first: the upgrade also moves postfix 2.10 -> 3.5.
+- On failure it says so, shows the key error lines, and exits non-zero.
+- Take a snapshot first (on CentOS 7 the upgrade also moves postfix 2.10 -> 3.5).
 
-Undo the repo changes: copy the backup folder back over `/etc/yum.repos.d`.
+Undo the repo changes: copy the backup back over `/etc/yum.repos.d` or `/etc/apt/sources.list*`.
+On Debian archive releases the script also adds `/etc/apt/apt.conf.d/99plesk-fix-archive` (archive Release files are expired).
+
+## Tested
+
+Mock-tested (fake package managers) on CentOS 7, CentOS 8, AlmaLinux 9, Debian 10, Ubuntu 22.04 and an unsupported OS.
+Run on real servers: CentOS 7 only so far.
 
 ## Several servers from a workstation
 
